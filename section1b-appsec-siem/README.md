@@ -74,7 +74,7 @@ cd section1b-appsec-siem/wazuh
 ./setup-wazuh.sh            # Windows: .\setup-wazuh.ps1
 ```
 
-Dashboard: https://localhost (user `admin`, password `SecretPassword`: the
+Dashboard: https://localhost:8443 (user `admin`, password `SecretPassword`: the
 upstream lab default; change it for anything beyond a demo). The indexer needs
 about 2-3 minutes to start.
 

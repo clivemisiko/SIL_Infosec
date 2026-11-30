@@ -21,4 +21,4 @@ docker volume inspect sil-lab_ai-audit-logs >/dev/null 2>&1 || docker volume cre
 cd wazuh-docker/single-node
 [ -f config/wazuh_indexer_ssl_certs/root-ca.pem ] || docker compose -f generate-indexer-certs.yml run --rm generator
 docker compose up -d
-echo "Wazuh is starting. Dashboard: https://localhost (admin / SecretPassword). Allow 2-3 minutes."
+echo "Wazuh is starting. Dashboard: https://localhost:8443 (admin / SecretPassword). Allow 2-3 minutes."

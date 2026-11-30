@@ -3,6 +3,11 @@
 # upstream files stay untouched. Relative paths resolve from single-node/.
 services:
   wazuh.manager:
+    # Agent enrolment/event ports (1514, 1515, 514/udp) and the API (55000) are
+    # not published: in this lab the manager reads local log files, and the
+    # dashboard reaches the API on the internal Docker network. Windows also
+    # reserves 1514 for Hyper-V on many machines, which stops the stack starting.
+    ports: !reset []
     volumes:
       # Manager config = upstream v4.14.11 + SIL log sources and FIM directory
       - ../../config/wazuh_manager.conf:/wazuh-config-mount/etc/ossec.conf
@@ -15,6 +20,15 @@ services:
       - sil-fileshare:/var/sil-fileshare
       - ../../simulators:/opt/sil-simulators:ro
       - ../../samples:/opt/sil-samples:ro
+
+  wazuh.indexer:
+    ports: !reset []   # the dashboard and manager reach it on the Docker network
+
+  wazuh.dashboard:
+    # Only published port: localhost-only, and 8443 avoids clashing with
+    # anything already using 443 on the host.
+    ports: !override
+      - "127.0.0.1:8443:5601"
 
 volumes:
   sil-ai-audit:

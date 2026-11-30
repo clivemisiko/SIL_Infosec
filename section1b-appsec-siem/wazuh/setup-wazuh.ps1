@@ -19,4 +19,4 @@ if (-not (Test-Path config/wazuh_indexer_ssl_certs/root-ca.pem)) {
   docker compose -f generate-indexer-certs.yml run --rm generator
 }
 docker compose up -d
-Write-Host "Wazuh is starting. Dashboard: https://localhost (admin / SecretPassword). Allow 2-3 minutes."
+Write-Host "Wazuh is starting. Dashboard: https://localhost:8443 (admin / SecretPassword). Allow 2-3 minutes."
