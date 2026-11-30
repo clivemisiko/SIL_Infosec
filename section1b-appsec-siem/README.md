@@ -125,7 +125,9 @@ In the dashboard open **Threat Hunting** and filter `rule.groups: sil`.
    `service`, `event`, `outcome`, `reason`, `actor`, `username`, `request_id`;
    never prompt text (hashes only). Written by `sil_common/audit.py`.
 2. **Collect.** `localfile` blocks in `config/wazuh_manager.conf` read
-   `/var/log/sil/ai-guardrail.jsonl` with `log_format json`. In production the
+   `/var/log/sil/*.jsonl` with `log_format json`. The path is a wildcard so a
+   file created after the manager starts is still picked up (a plain path
+   that is missing at startup is never retried: found while testing). In production the
    Wazuh agent on the node or a log router (Cloud Logging sink) does this.
 3. **Decode.** Wazuh's built-in JSON decoder extracts every field, so no custom
    decoder is needed; rules match on the JSON field names.
