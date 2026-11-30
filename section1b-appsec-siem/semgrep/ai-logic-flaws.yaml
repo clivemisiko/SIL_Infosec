@@ -4,7 +4,10 @@
 #
 # Run:   semgrep --config section1b-appsec-siem/semgrep/ai-logic-flaws.yaml .
 # Test:  semgrep --test section1b-appsec-siem/semgrep/
-#        (checks every "# ruleid:" / "# ok:" annotation in ai-logic-flaws.py)
+#        (checks every ruleid / ok annotation in ai-logic-flaws.py)
+#
+# Note: metavariable-regex is anchored at the START of the value (like
+# Python's re.match), so "contains X" must be written as ".*X".
 rules:
   # -------------------------------------------------------------- authentication
   - id: sil-fastapi-route-without-auth
@@ -136,7 +139,7 @@ rules:
             ...
       - metavariable-regex:
           metavariable: $F
-          regex: (?i)(auth|verify|valid|permi|allow|access|check|can_|is_owner)
+          regex: (?i).*(auth|verify|valid|permi|allow|access|check|can_|is_owner)
       - pattern-either:
           - pattern: |
               try:
@@ -173,7 +176,7 @@ rules:
             ...
       - metavariable-regex:
           metavariable: $M
-          regex: (In|Create|Update|Request|Body|Payload|Lookup)$
+          regex: .*(In|Create|Update|Request|Body|Payload|Lookup)$
       - pattern-not: |
           class $M(BaseModel):
             ...
@@ -225,7 +228,7 @@ rules:
           regex: ^(random|randint|choice|choices|randrange|getrandbits|sample)$
       - metavariable-regex:
           metavariable: $V
-          regex: (?i)(token|otp|password|secret|nonce|key|salt|pin|code)
+          regex: (?i).*(token|otp|password|secret|nonce|key|salt|pin|code)
 
   - id: sil-cors-wildcard-with-credentials
     languages: [python]

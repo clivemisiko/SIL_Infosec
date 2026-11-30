@@ -1,7 +1,7 @@
 """Test fixture for ai-logic-flaws.yaml: run "semgrep --test section1b-appsec-siem/semgrep/".
 
-Each "# ruleid:" line marks code the rule must flag; each "# ok:" line marks
-safe code it must not flag. The vulnerable snippets are the kind of code an AI
+Each "ruleid" annotation comment marks code the rule must flag; each "ok"
+annotation marks safe code it must not flag. The vulnerable snippets are the kind of code an AI
 assistant produces when asked "add an endpoint to fetch a claim by id": it
 works, it passes a happy-path test, and the security decision is missing.
 
