@@ -99,7 +99,9 @@
 <!-- ======================================================================
      Shadow AI: use of consumer / unapproved AI services
      Source: egress web proxy or DNS logs, normalised to JSON with the fields
-     user, host_name, src_ip, dest_host, method, bytes_out, action.
+     account, host_name, src_ip, dest_host, method, bytes_out, verdict.
+     ("user" and "action" are reserved static fields in Wazuh and cannot be
+     matched with <field>, so the normaliser renames them.)
      ====================================================================== -->
 <group name="sil,shadow_ai,">
 
@@ -114,14 +116,14 @@
   <rule id="100201" level="8">
     <if_sid>100200</if_sid>
     <field name="dest_host" type="pcre2">(?i)(^|\.)(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|bard\.google\.com|copilot\.microsoft\.com|perplexity\.ai|chat\.deepseek\.com|chat\.mistral\.ai|poe\.com|character\.ai|you\.com|huggingface\.co|meta\.ai|grok\.com|kimi\.(ai|com)|chat\.qwen\.ai)$</field>
-    <description>Shadow AI: $(user) on $(host_name) used unapproved AI service $(dest_host)</description>
+    <description>Shadow AI: $(account) on $(host_name) used unapproved AI service $(dest_host)</description>
     <group>policy_violation,</group>
   </rule>
 
   <rule id="100202" level="5">
     <if_sid>100201</if_sid>
-    <field name="action">^blocked$</field>
-    <description>Shadow AI: blocked attempt by $(user) to reach $(dest_host)</description>
+    <field name="verdict">^blocked$</field>
+    <description>Shadow AI: blocked attempt by $(account) to reach $(dest_host)</description>
     <group>policy_violation,</group>
   </rule>
 
@@ -130,7 +132,7 @@
     <if_sid>100201</if_sid>
     <field name="method">^POST$</field>
     <field name="bytes_out" type="pcre2">^\d{6,}$</field>
-    <description>Shadow AI: large upload ($(bytes_out) bytes) from $(user) to $(dest_host). Possible data exfiltration</description>
+    <description>Shadow AI: large upload ($(bytes_out) bytes) from $(account) to $(dest_host). Possible data exfiltration</description>
     <mitre>
       <id>T1567</id>
     </mitre>
@@ -152,8 +154,8 @@
 
   <rule id="100210" level="10" frequency="10" timeframe="900">
     <if_matched_sid>100201</if_matched_sid>
-    <same_field>user</same_field>
-    <description>Shadow AI: sustained use of unapproved AI services by $(user) (10+ requests in 15 minutes)</description>
+    <same_field>account</same_field>
+    <description>Shadow AI: sustained use of unapproved AI services by $(account) (10+ requests in 15 minutes)</description>
     <group>policy_violation,insider_risk,</group>
   </rule>
 </group>

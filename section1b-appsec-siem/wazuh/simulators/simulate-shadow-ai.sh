@@ -6,8 +6,8 @@ set -euo pipefail
 LOG=/var/log/sil-sim/egress-proxy.jsonl
 mkdir -p "$(dirname "$LOG")"
 
-emit() { # user host src dest method path bytes_out action
-  printf '{"ts":"%s","log_type":"egress_proxy","user":"%s","host_name":"%s","src_ip":"%s","dest_host":"%s","method":"%s","url_path":"%s","bytes_out":"%s","bytes_in":"1024","action":"%s","category":"generative_ai"}\n' \
+emit() { # account host src dest method path bytes_out verdict
+  printf '{"ts":"%s","log_type":"egress_proxy","account":"%s","host_name":"%s","src_ip":"%s","dest_host":"%s","method":"%s","url_path":"%s","bytes_out":"%s","bytes_in":"1024","verdict":"%s","category":"generative_ai"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >> "$LOG"
 }
 
