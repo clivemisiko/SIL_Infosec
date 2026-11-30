@@ -1,0 +1,27 @@
+# ZAP rule policy for the API scans. Format: <rule id> TAB <IGNORE|WARN|FAIL> TAB (<reason>)
+# FAIL breaks the build. Every IGNORE has a reason a reviewer can challenge.
+6	FAIL	Path traversal
+7	FAIL	Remote file inclusion
+40003	FAIL	CRLF injection
+40009	FAIL	Server side include
+40012	FAIL	Reflected XSS
+40014	FAIL	Persistent XSS
+40018	FAIL	SQL injection
+40019	FAIL	SQL injection, MySQL time based
+40022	FAIL	SQL injection, PostgreSQL time based: our database
+90019	FAIL	Server side code injection
+90020	FAIL	Remote OS command injection
+90023	FAIL	XML external entity
+90022	FAIL	Application error disclosure (stack traces leak internals)
+10023	FAIL	Debug error messages
+10036	FAIL	Server header leaks version: gateway must hide it
+10037	FAIL	X-Powered-By leaks technology
+10021	FAIL	X-Content-Type-Options missing: gateway sets it on every response
+10020	WARN	X-Frame-Options: JSON API, but gateway sets DENY anyway
+10035	WARN	HSTS: lab runs on HTTP; enforced at the HTTPS load balancer in production
+10038	WARN	CSP: responses are JSON, not HTML; still reported
+90004	WARN	Spectre site isolation headers: browser-facing concern, tracked
+10049	IGNORE	Storable content: gateway sends Cache-Control no-store; ZAP reports the inverse case as informational
+10096	IGNORE	Unix timestamp disclosure: created/expiry timestamps are intended API fields
+10202	IGNORE	Anti-CSRF tokens: API uses bearer tokens, not cookies, so CSRF does not apply
+40026	IGNORE	DOM XSS: no browser UI is served by these APIs

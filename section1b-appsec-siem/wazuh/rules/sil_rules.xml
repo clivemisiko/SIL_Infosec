@@ -1,0 +1,236 @@
+<!--
+  Savannah Informatics custom detection rules (Wazuh 4.14).
+  Rule id range 100100-100399 is reserved for these rules.
+
+  100100-100199  AI guardrail proxy (new log source, JSON lines)
+  100200-100299  Shadow AI: egress proxy / DNS logs (JSON lines)
+  100300-100399  Ransomware: file integrity monitoring + Windows Sysmon
+
+  Levels follow the SOC triage scale used in the report:
+  3-5 informational, 8-10 investigate today, 12-13 page on-call, 14-15 major incident.
+-->
+
+<!-- ======================================================================
+     AI guardrail proxy
+     ====================================================================== -->
+<group name="sil,ai_gateway,">
+
+  <!-- Parent: every event written by the guardrail proxy. Level 0 = no alert on its own. -->
+  <rule id="100100" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="service">^ai-guardrail-proxy$</field>
+    <field name="event">^ai.chat$</field>
+    <description>SIL AI gateway event</description>
+  </rule>
+
+  <rule id="100101" level="3">
+    <if_sid>100100</if_sid>
+    <field name="outcome">^allowed$</field>
+    <description>AI gateway: request served for $(username)</description>
+  </rule>
+
+  <rule id="100102" level="5">
+    <if_sid>100100</if_sid>
+    <field name="outcome">^redacted$</field>
+    <description>AI gateway: personal identifiers redacted before/after the model for $(username)</description>
+    <group>gdpr_IV_32.2,</group>
+  </rule>
+
+  <rule id="100110" level="10">
+    <if_sid>100100</if_sid>
+    <field name="outcome">^blocked$</field>
+    <field name="reason">^prompt_injection_detected$</field>
+    <description>AI gateway: prompt injection attempt blocked (user $(username), score $(injection_score))</description>
+    <group>atlas_AML.T0051,attack,</group>
+  </rule>
+
+  <rule id="100111" level="12">
+    <if_sid>100100</if_sid>
+    <field name="outcome">^blocked$</field>
+    <field name="reason">^phi_detected$</field>
+    <description>AI gateway: patient health information stopped from leaving the network (user $(username))</description>
+    <group>data_protection,hipaa_164.312.e.1,gdpr_IV_32.2,</group>
+  </rule>
+
+  <rule id="100112" level="12">
+    <if_sid>100100</if_sid>
+    <field name="outcome">^blocked$</field>
+    <field name="reason">^secret_detected$</field>
+    <description>AI gateway: credential pasted into an AI prompt by $(username). Rotate it and open a Duty to Report case</description>
+    <group>credential_exposure,</group>
+  </rule>
+
+  <rule id="100113" level="8">
+    <if_sid>100100</if_sid>
+    <field name="reason">^model_not_approved$</field>
+    <description>AI gateway: request for an unapproved model ($(model)) by $(username)</description>
+    <group>policy_violation,</group>
+  </rule>
+
+  <rule id="100114" level="10">
+    <if_sid>100100</if_sid>
+    <field name="reason">^unsafe_output$</field>
+    <description>AI gateway: model response blocked (system prompt leak or secret in output)</description>
+    <group>atlas_AML.T0051,</group>
+  </rule>
+
+  <rule id="100115" level="7">
+    <if_sid>100100</if_sid>
+    <field name="outcome">^error$</field>
+    <description>AI gateway: provider unreachable or returned an error</description>
+  </rule>
+
+  <!-- Correlation: the same person tripping guardrails repeatedly is no longer an accident. -->
+  <rule id="100120" level="13" frequency="3" timeframe="600">
+    <if_matched_sid>100110</if_matched_sid>
+    <same_field>actor</same_field>
+    <description>AI gateway: 3+ prompt injection attempts in 10 minutes by the same user ($(username))</description>
+    <group>atlas_AML.T0051,attack,</group>
+  </rule>
+
+  <rule id="100121" level="14" frequency="3" timeframe="3600">
+    <if_matched_sid>100111</if_matched_sid>
+    <same_field>actor</same_field>
+    <description>AI gateway: 3+ attempts in an hour to send patient data to an AI model by the same user ($(username))</description>
+    <group>data_protection,insider_risk,</group>
+  </rule>
+</group>
+
+<!-- ======================================================================
+     Shadow AI: use of consumer / unapproved AI services
+     Source: egress web proxy or DNS logs, normalised to JSON with the fields
+     user, host_name, src_ip, dest_host, method, bytes_out, action.
+     ====================================================================== -->
+<group name="sil,shadow_ai,">
+
+  <rule id="100200" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="log_type">^egress_proxy$</field>
+    <description>SIL egress proxy event</description>
+  </rule>
+
+  <!-- Consumer chat products. Corporate traffic to AI goes through the AI
+       gateway, so a browser session to any of these is unsanctioned use. -->
+  <rule id="100201" level="8">
+    <if_sid>100200</if_sid>
+    <field name="dest_host" type="pcre2">(?i)(^|\.)(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|bard\.google\.com|copilot\.microsoft\.com|perplexity\.ai|chat\.deepseek\.com|chat\.mistral\.ai|poe\.com|character\.ai|you\.com|huggingface\.co|meta\.ai|grok\.com|kimi\.(ai|com)|chat\.qwen\.ai)$</field>
+    <description>Shadow AI: $(user) on $(host_name) used unapproved AI service $(dest_host)</description>
+    <group>policy_violation,</group>
+  </rule>
+
+  <rule id="100202" level="5">
+    <if_sid>100201</if_sid>
+    <field name="action">^blocked$</field>
+    <description>Shadow AI: blocked attempt by $(user) to reach $(dest_host)</description>
+    <group>policy_violation,</group>
+  </rule>
+
+  <!-- A POST of 100 KB or more is a pasted document or file, not a question. -->
+  <rule id="100203" level="12">
+    <if_sid>100201</if_sid>
+    <field name="method">^POST$</field>
+    <field name="bytes_out" type="pcre2">^\d{6,}$</field>
+    <description>Shadow AI: large upload ($(bytes_out) bytes) from $(user) to $(dest_host). Possible data exfiltration</description>
+    <mitre>
+      <id>T1567</id>
+    </mitre>
+    <group>data_protection,exfiltration,</group>
+  </rule>
+
+  <!-- Model APIs called directly from anything other than the AI gateway:
+       a personal API key in a script, an IDE plugin or a compromised host. -->
+  <rule id="100204" level="10">
+    <if_sid>100200</if_sid>
+    <field name="dest_host" type="pcre2">(?i)^(api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|api\.deepseek\.com|api\.mistral\.ai|api\.groq\.com|openrouter\.ai)$</field>
+    <field name="host_name" negate="yes">^ai-guardrail-proxy</field>
+    <description>Shadow AI: direct call to LLM API $(dest_host) from $(host_name), bypassing the AI gateway</description>
+    <mitre>
+      <id>T1567</id>
+    </mitre>
+    <group>policy_violation,</group>
+  </rule>
+
+  <rule id="100210" level="10" frequency="10" timeframe="900">
+    <if_matched_sid>100201</if_matched_sid>
+    <same_field>user</same_field>
+    <description>Shadow AI: sustained use of unapproved AI services by $(user) (10+ requests in 15 minutes)</description>
+    <group>policy_violation,insider_risk,</group>
+  </rule>
+</group>
+
+<!-- ======================================================================
+     Ransomware
+     ====================================================================== -->
+<group name="sil,ransomware,syscheck,">
+
+  <!-- Files written with extensions used by ransomware families. -->
+  <rule id="100300" level="10">
+    <if_sid>554, 550</if_sid>
+    <field name="file" type="pcre2">(?i)\.(locked|encrypted|enc|crypt|crypted|crypz|lockbit|ryk|conti|akira|blackcat|alphv|wncry|wcry|cerber|locky|zepto|phobos|dharma|basta)$</field>
+    <description>Ransomware: file with a known ransomware extension written: $(file)</description>
+    <mitre>
+      <id>T1486</id>
+    </mitre>
+  </rule>
+
+  <!-- Ransom notes. -->
+  <rule id="100301" level="12">
+    <if_sid>554</if_sid>
+    <field name="file" type="pcre2">(?i)/(readme|read_me|how[_-]?to|restore|recover|decrypt|unlock|!!!)[^/]*\.(txt|html?|hta|rtf)$</field>
+    <description>Ransomware: probable ransom note created: $(file)</description>
+    <mitre>
+      <id>T1486</id>
+    </mitre>
+  </rule>
+
+  <!-- Behaviour, not signatures: many encrypted-extension files in a minute. -->
+  <rule id="100302" level="15" frequency="8" timeframe="60">
+    <if_matched_sid>100300</if_matched_sid>
+    <description>Ransomware: mass encryption in progress (8+ files renamed to ransomware extensions in 60s)</description>
+    <mitre>
+      <id>T1486</id>
+    </mitre>
+  </rule>
+
+  <rule id="100303" level="12" frequency="25" timeframe="60">
+    <if_matched_sid>553</if_matched_sid>
+    <field name="file">^/var/sil-fileshare/</field>
+    <description>Ransomware or wiper: 25+ files deleted from the clinical file share in 60s</description>
+    <mitre>
+      <id>T1485</id>
+    </mitre>
+  </rule>
+
+  <rule id="100304" level="10" frequency="25" timeframe="60">
+    <if_matched_sid>550</if_matched_sid>
+    <field name="file">^/var/sil-fileshare/</field>
+    <description>Ransomware: 25+ files modified on the clinical file share in 60s</description>
+    <mitre>
+      <id>T1486</id>
+    </mitre>
+  </rule>
+</group>
+
+<!-- Windows fleet (Sysmon event 1, process creation). Ransomware deletes
+     backups and shadow copies before it encrypts: alerting here can stop the
+     attack before the first file is touched. -->
+<group name="sil,ransomware,windows,sysmon,">
+
+  <rule id="100310" level="14">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(vssadmin(\.exe)?\s+(delete\s+shadows|resize\s+shadowstorage)|wmic(\.exe)?\s+shadowcopy\s+delete|wbadmin(\.exe)?\s+delete\s+(catalog|systemstatebackup)|bcdedit(\.exe)?.*(recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)|Get-WmiObject\s+Win32_Shadowcopy.*Delete)</field>
+    <description>Ransomware precursor: backups or shadow copies being deleted on $(win.system.computer)</description>
+    <mitre>
+      <id>T1490</id>
+    </mitre>
+  </rule>
+
+  <rule id="100311" level="12">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(net\s+stop\s+.*(vss|backup|sql|veeam)|sc(\.exe)?\s+config\s+.*(vss|backup).*disabled|taskkill.*(sqlservr|mysqld|postgres))</field>
+    <description>Ransomware precursor: backup or database services stopped on $(win.system.computer)</description>
+    <mitre>
+      <id>T1489</id>
+    </mitre>
+  </rule>
+</group>

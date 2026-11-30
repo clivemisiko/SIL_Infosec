@@ -1,0 +1,4 @@
+# Deliberately vulnerable SAST test fixtures: tested with "semgrep --test", not scanned as product code.
+section1b-appsec-siem/semgrep/
+# Third-party code cloned by setup scripts.
+section1b-appsec-siem/wazuh/wazuh-docker/

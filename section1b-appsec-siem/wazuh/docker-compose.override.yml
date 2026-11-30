@@ -1,0 +1,24 @@
+# Copied into wazuh-docker/single-node/ by setup-wazuh.sh / setup-wazuh.ps1.
+# Docker Compose merges it with Wazuh's official single-node stack, so the
+# upstream files stay untouched. Relative paths resolve from single-node/.
+services:
+  wazuh.manager:
+    volumes:
+      # Manager config = upstream v4.14.11 + SIL log sources and FIM directory
+      - ../../config/wazuh_manager.conf:/wazuh-config-mount/etc/ossec.conf
+      # Custom detection rules (copied into /var/ossec/etc/rules at start)
+      - ../../rules/sil_rules.xml:/wazuh-config-mount/etc/rules/sil_rules.xml:ro
+      # New log source: AI guardrail audit events from the Section 1A lab (read-only)
+      - sil-ai-audit:/var/log/sil:ro
+      # Simulated egress proxy log + monitored file share + simulators
+      - sil-sim-logs:/var/log/sil-sim
+      - sil-fileshare:/var/sil-fileshare
+      - ../../simulators:/opt/sil-simulators:ro
+      - ../../samples:/opt/sil-samples:ro
+
+volumes:
+  sil-ai-audit:
+    external: true
+    name: sil-lab_ai-audit-logs   # created by the Section 1A lab (docker compose up there first)
+  sil-sim-logs: {}
+  sil-fileshare: {}

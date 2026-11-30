@@ -1,0 +1,261 @@
+# Custom Semgrep rules for flaws that AI coding assistants commonly introduce:
+# code that runs, passes the happy-path test, and is missing a security
+# decision (who may call this, whose record is this, what if verification fails).
+#
+# Run:   semgrep --config section1b-appsec-siem/semgrep/ai-logic-flaws.yaml .
+# Test:  semgrep --test section1b-appsec-siem/semgrep/
+#        (checks every "# ruleid:" / "# ok:" annotation in ai-logic-flaws.py)
+rules:
+  # -------------------------------------------------------------- authentication
+  - id: sil-fastapi-route-without-auth
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Route '$FUNC' has no authentication dependency. Every route except health
+      checks must take a Depends(current_principal / require_roles(...)) parameter.
+      Assistants often generate a working endpoint and leave this out.
+    metadata:
+      category: security
+      cwe: "CWE-306: Missing Authentication for Critical Function"
+      owasp: "API2:2023 Broken Authentication"
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: |
+              @$APP.$METHOD($PATH, ...)
+              def $FUNC(...):
+                ...
+          - pattern: |
+              @$APP.$METHOD($PATH, ...)
+              async def $FUNC(...):
+                ...
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(get|post|put|patch|delete)$
+      - pattern-not: |
+          @$APP.$METHOD("/health", ...)
+          def $FUNC(...):
+            ...
+      - pattern-not: |
+          @$APP.$METHOD("/health", ...)
+          async def $FUNC(...):
+            ...
+      - pattern-not: |
+          @$APP.$METHOD($PATH, ...)
+          def $FUNC(..., $ARG: $TYPE = Depends(...), ...):
+            ...
+      - pattern-not: |
+          @$APP.$METHOD($PATH, ...)
+          def $FUNC(..., $ARG = Depends(...), ...):
+            ...
+      - pattern-not: |
+          @$APP.$METHOD($PATH, ...)
+          async def $FUNC(..., $ARG: $TYPE = Depends(...), ...):
+            ...
+      - pattern-not: |
+          @$APP.$METHOD($PATH, ..., dependencies=[..., Depends(...), ...], ...)
+          def $FUNC(...):
+            ...
+
+  - id: sil-jwt-signature-not-verified
+    languages: [python]
+    severity: ERROR
+    message: >-
+      JWT decoded without verifying its signature: anyone can forge a token
+      with any user id or role.
+    metadata:
+      cwe: "CWE-347: Improper Verification of Cryptographic Signature"
+      owasp: "API2:2023 Broken Authentication"
+    pattern-either:
+      - pattern: |
+          jwt.decode(..., options={..., "verify_signature": False, ...}, ...)
+      - pattern: jwt.decode(..., verify=False, ...)
+
+  - id: sil-jwt-algorithm-from-token
+    languages: [python]
+    severity: ERROR
+    message: >-
+      The accepted JWT algorithm is taken from the token header, so an attacker
+      chooses it (alg=none or HS256-with-public-key attacks). Pin algorithms=["RS256"].
+    metadata:
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+    pattern: jwt.get_unverified_header(...)["alg"]
+
+  # -------------------------------------------------------------- authorisation
+  - id: sil-object-fetched-by-id-without-owner-check
+    languages: [python]
+    severity: WARNING
+    message: >-
+      '$F' loads a record by id but never compares it with the caller
+      ($WHO.sub / $WHO.roles) and the query has no owner column. If the record
+      belongs to a user, any logged-in user can read it by changing the id
+      (IDOR / BOLA). Add an ownership check, or mark the line
+      "# nosemgrep: sil-object-fetched-by-id-without-owner-check" with the reason.
+    metadata:
+      cwe: "CWE-639: Authorization Bypass Through User-Controlled Key"
+      owasp: "API1:2023 Broken Object Level Authorization"
+      confidence: LOW
+    patterns:
+      - pattern-inside: |
+          def $F(..., $WHO: Principal = Depends(...), ...):
+            ...
+      - pattern: $C.execute("$SQL", ...)
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is)^(?!.*\b(submitted_by|owner_id|created_by|user_id|tenant_id|facility_id)\b).*\bwhere\s+id\s*=\s*%s
+      - pattern-not-inside: |
+          def $F(...):
+            ...
+            if <... $WHO.sub ...>:
+              ...
+            ...
+      - pattern-not-inside: |
+          def $F(...):
+            ...
+            if <... $WHO.roles ...>:
+              ...
+            ...
+      - pattern-not-inside: |
+          def $F(...):
+            ...
+            if <... _visible_to(...) ...>:
+              ...
+            ...
+
+  - id: sil-fail-open-security-check
+    languages: [python]
+    severity: ERROR
+    message: >-
+      '$F' returns True when an exception occurs: an error in the check grants
+      access (fail open). Security checks must fail closed: return False or re-raise.
+    metadata:
+      cwe: "CWE-636: Not Failing Securely"
+    patterns:
+      - pattern-inside: |
+          def $F(...):
+            ...
+      - metavariable-regex:
+          metavariable: $F
+          regex: (?i)(auth|verify|valid|permi|allow|access|check|can_|is_owner)
+      - pattern-either:
+          - pattern: |
+              try:
+                ...
+              except $E:
+                ...
+                return True
+          - pattern: |
+              try:
+                ...
+              except $E as $X:
+                ...
+                return True
+          - pattern: |
+              try:
+                ...
+              except:
+                ...
+                return True
+
+  - id: sil-request-model-accepts-unknown-fields
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Request model '$M' does not set model_config = ConfigDict(extra="forbid").
+      Unknown fields are silently accepted, which hides mass-assignment attempts
+      (e.g. a client sending "status": "approved" or "is_admin": true).
+    metadata:
+      cwe: "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes"
+      owasp: "API3:2023 Broken Object Property Level Authorization"
+    patterns:
+      - pattern: |
+          class $M(BaseModel):
+            ...
+      - metavariable-regex:
+          metavariable: $M
+          regex: (In|Create|Update|Request|Body|Payload|Lookup)$
+      - pattern-not: |
+          class $M(BaseModel):
+            ...
+            model_config = ConfigDict(..., extra="forbid", ...)
+            ...
+
+  # -------------------------------------------------------------- injection and crypto
+  - id: sil-sql-built-from-strings
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL text built with an f-string, % or + is injectable. Pass values as
+      parameters: conn.execute("... WHERE id = %s", (value,)).
+    metadata:
+      cwe: "CWE-89: SQL Injection"
+    pattern-either:
+      - pattern: $C.execute(f"...", ...)
+      - pattern: $C.execute("..." % $X, ...)
+      - pattern: $C.execute("...".format(...), ...)
+      - pattern: $C.execute("..." + $X, ...)
+      - patterns:
+          - pattern-inside: |
+              $Q = f"..."
+              ...
+          - pattern: $C.execute($Q, ...)
+
+  - id: sil-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate verification is disabled; traffic can be intercepted.
+    metadata:
+      cwe: "CWE-295: Improper Certificate Validation"
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+
+  - id: sil-insecure-random-for-secret
+    languages: [python]
+    severity: ERROR
+    message: >-
+      '$V' is generated with the random module, which is predictable. Use the
+      secrets module (secrets.token_urlsafe, secrets.randbelow) for tokens, OTPs and keys.
+    metadata:
+      cwe: "CWE-338: Use of Cryptographically Weak PRNG"
+    patterns:
+      - pattern: $V = <... random.$FN(...) ...>
+      - metavariable-regex:
+          metavariable: $FN
+          regex: ^(random|randint|choice|choices|randrange|getrandbits|sample)$
+      - metavariable-regex:
+          metavariable: $V
+          regex: (?i)(token|otp|password|secret|nonce|key|salt|pin|code)
+
+  - id: sil-cors-wildcard-with-credentials
+    languages: [python]
+    severity: ERROR
+    message: >-
+      CORS allows any origin together with credentials: any website a staff
+      member visits could call this API with their session.
+    metadata:
+      cwe: "CWE-942: Permissive Cross-domain Policy"
+    pattern: $APP.add_middleware(CORSMiddleware, ..., allow_origins=["*"], ..., allow_credentials=True, ...)
+
+  # -------------------------------------------------------------- LLM-specific (OWASP LLM Top 10)
+  - id: sil-llm-output-to-dangerous-sink
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      Model output reaches code execution, a shell or SQL without validation.
+      A prompt injection then becomes code or SQL injection (OWASP LLM05:
+      Improper Output Handling). Parse the output against a strict schema first.
+    metadata:
+      cwe: "CWE-94: Improper Control of Generation of Code"
+      owasp: "LLM05:2025 Improper Output Handling"
+    pattern-sources:
+      - pattern: $CLIENT.chat.completions.create(...)
+      - pattern: $CLIENT.messages.create(...)
+      - pattern: $CLIENT.generate_content(...)
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: os.system(...)
+      - pattern: subprocess.$FN(..., shell=True, ...)
+      - pattern: $C.execute(...)

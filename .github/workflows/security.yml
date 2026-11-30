@@ -1,0 +1,229 @@
+# Security pipeline: secrets, SAST, SCA, unit tests and DAST.
+#
+# Design goals (Section 1B):
+# * Fast feedback on every pull request: secrets, SAST, SCA and a passive DAST
+#   pass finish in minutes and run in parallel.
+# * Deeper, slower checks (active DAST) run on main and nightly, so they never
+#   hold up a developer's pull request.
+# * Every third-party action is pinned to a full commit SHA. Tags can be moved:
+#   in March 2026 attackers force-pushed 75 of 76 tags of aquasecurity/trivy-action
+#   to a credential stealer. A pinned SHA cannot be repointed.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 1 * * *" # nightly full active DAST (04:17 Nairobi time)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  SEMGREP_VERSION: "1.187.0"
+
+jobs:
+  # ------------------------------------------------------------------ secrets
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history: a secret deleted in a later commit is still leaked
+      - name: Install gitleaks (checksum verified)
+        run: |
+          curl -sSfL -o gitleaks.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar xzf gitleaks.tgz gitleaks
+      - name: Scan repository history
+        run: ./gitleaks git . --config .gitleaks.toml --redact --verbose --exit-code 1
+
+  # ------------------------------------------------------------------ SAST
+  sast:
+    name: SAST (Semgrep + custom AI-flaw rules)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to the Security tab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install "semgrep==${SEMGREP_VERSION}"
+      - name: Prove the custom rules still catch what they should
+        run: semgrep --test section1b-appsec-siem/semgrep/
+      - name: Full scan (all severities, report only)
+        run: |
+          semgrep scan --metrics=off \
+            --config p/python --config p/owasp-top-ten --config p/jwt --config p/dockerfile \
+            --config section1b-appsec-siem/semgrep/ai-logic-flaws.yaml \
+            --sarif --output semgrep.sarif
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: ${{ always() && !github.event.repository.private }}
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+      - name: Gate on ERROR severity only
+        run: |
+          semgrep scan --metrics=off --severity ERROR --error \
+            --config p/python --config p/owasp-top-ten --config p/jwt \
+            --config section1b-appsec-siem/semgrep/ai-logic-flaws.yaml
+
+  codeql:
+    name: SAST (CodeQL data-flow analysis)
+    # Needs GitHub Advanced Security on private repositories; free on public ones.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: python
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+
+  # ------------------------------------------------------------------ SCA
+  dependencies:
+    name: SCA (hallucinated + vulnerable dependencies)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Every dependency exists and is not brand new (slopsquatting check)
+        run: python section1b-appsec-siem/scripts/check_dependencies.py --all --fail-on-error
+
+  osv-scan:
+    name: SCA (known vulnerabilities, OSV database)
+    # Google's maintained reusable workflow, pinned by SHA like every other action.
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      upload-sarif: ${{ !github.event.repository.private }} # Security tab upload needs GHAS on private repos
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+  dependency-review:
+    name: SCA (new dependencies in this pull request)
+    # Needs GitHub Advanced Security on private repositories; free on public ones.
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          deny-licenses: AGPL-3.0-only, AGPL-3.0-or-later
+          comment-summary-in-pr: on-failure
+
+  # ------------------------------------------------------------------ unit tests
+  unit-tests:
+    name: Unit tests and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install "pytest>=8,<10" "ruff==0.17.6"
+      - run: ruff check . && ruff format --check .
+      - name: AI guardrail tests
+        working-directory: section1a-gateway-lab/services/ai-guardrail-proxy
+        run: python -m pytest -q
+      - name: Dependency checker tests
+        run: python -m pytest -q section1b-appsec-siem/scripts/tests
+
+  # ------------------------------------------------------------------ DAST
+  dast:
+    name: DAST (abuse-case tests + OWASP ZAP)
+    needs: [unit-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: section1a-gateway-lab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start an ephemeral copy of the stack
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait --wait-timeout 300
+          docker compose --profile tools build toolbox
+
+      # Business-logic and authorisation tests: IDOR, segregation of duties,
+      # mass assignment, role checks, guardrails. Scanners cannot find these.
+      - name: Abuse-case tests (WAF on)
+        run: docker compose run --rm -T toolbox demo.py
+
+      # Scan the application, not the WAF: with the WAF blocking, ZAP would
+      # only prove the WAF works and miss flaws in the code behind it.
+      - name: Put the WAF in detection-only mode for the scan
+        run: WAF_MODE=DetectionOnly docker compose up -d --wait waf
+
+      - name: Export OpenAPI specs and get a scanner token
+        run: |
+          ../section1b-appsec-siem/dast/export_openapi.sh ../section1b-appsec-siem/dast/out
+          TOKEN=$(docker compose run --rm -T -e CLIENT_ID=dast-scanner toolbox get_token.py alice)
+          echo "::add-mask::$TOKEN"
+          echo "ZAP_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          chmod -R a+rwx ../section1b-appsec-siem/dast
+
+      - name: OWASP ZAP API scan
+        env:
+          # Pull requests get the fast passive scan (-S); main and nightly get the full active scan.
+          SCAN_MODE: ${{ github.event_name == 'pull_request' && '-S' || '' }}
+        run: |
+          for api in patients-api claims-api; do
+            docker run --rm --network sil-lab_edge \
+              -v "$PWD/../section1b-appsec-siem/dast:/zap/wrk:rw" \
+              -e ZAP_AUTH_HEADER=Authorization \
+              -e ZAP_AUTH_HEADER_VALUE="Bearer ${ZAP_TOKEN}" \
+              -e ZAP_AUTH_HEADER_SITE=waf \
+              ghcr.io/zaproxy/zaproxy:stable \
+              zap-api-scan.py -t "/zap/wrk/out/openapi-${api}.json" -f openapi \
+                -c /zap/wrk/zap-rules.tsv -I $SCAN_MODE \
+                -r "out/zap-${api}.html" -J "out/zap-${api}.json" -w "out/zap-${api}.md" \
+              || echo "ZAP_FAILED=1" >> "$GITHUB_ENV"
+            cat "../section1b-appsec-siem/dast/out/zap-${api}.md" >> "$GITHUB_STEP_SUMMARY" || true
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-reports
+          path: section1b-appsec-siem/dast/out/
+          retention-days: 30
+
+      - name: Fail if ZAP found a FAIL-level issue
+        run: test -z "${ZAP_FAILED:-}"
+
+      - name: Logs for troubleshooting
+        if: failure()
+        run: docker compose logs --tail 100

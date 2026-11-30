@@ -1,0 +1,59 @@
+# Gitleaks configuration: the built-in rules plus rules for the credentials
+# most likely to leak at Savannah Informatics. Used by the pre-commit hook and
+# by the CI secret-scanning job, so a developer gets the same answer locally
+# and in the pipeline.
+title = "Savannah Informatics gitleaks config"
+
+[extend]
+useDefault = true
+
+# A database URL with a password inside it: the exact string a developer
+# pastes into an AI assistant when asking "why won't this connect?".
+[[rules]]
+id = "db-connection-string-with-password"
+description = "Database or broker URL with an embedded password"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s:/@'"]+:([^\s@/'"]{4,})@[^\s/'"]+'''
+secretGroup = 1
+keywords = ["://"]
+tags = ["database", "credential"]
+
+  # ${VAR} or ${VAR:-default}: the value is injected at runtime, not stored here.
+  [[rules.allowlists]]
+  description = "Environment-variable placeholders"
+  regexes = ['''^\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$''']
+
+# Safaricom Daraja (M-Pesa) API credentials, common in Kenyan health payments.
+[[rules]]
+id = "mpesa-daraja-credential"
+description = "M-Pesa Daraja consumer key, consumer secret or passkey"
+regex = '''(?i)\b(?:mpesa|daraja)?[_-]?(?:consumer[_-]?(?:key|secret)|pass[_-]?key)\b["']?\s*[:=]\s*["']?([A-Za-z0-9+/=]{20,})'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["consumer_key", "consumer_secret", "consumerkey", "consumersecret", "passkey", "pass_key"]
+tags = ["payments", "credential"]
+
+# Field-level encryption secrets for patient identifiers.
+[[rules]]
+id = "sil-field-encryption-secret"
+description = "Field-level encryption secret for patient identifiers"
+regex = '''(?i)\bFIELD_ENCRYPTION_SECRET\s*[:=]\s*["']?([^\s"'$]{16,})'''
+secretGroup = 1
+keywords = ["field_encryption_secret"]
+tags = ["encryption-key"]
+
+  [[rules.allowlists]]
+  description = "Obvious lab placeholders in templates"
+  regexes = ['''^change-me''']
+
+# Repository-wide exceptions. Every entry needs a reason.
+[[allowlists]]
+description = "Committed templates and deliberately fake secrets used as test inputs"
+paths = [
+  # .env.example holds placeholders only; the real .env is gitignored.
+  '''(^|/)\.env\.example$''',
+  # Unit tests for the AI guardrail feed it fake credentials to prove it blocks them.
+  '''section1a-gateway-lab/services/ai-guardrail-proxy/tests/''',
+  # SIEM sample events and the deliberately vulnerable examples used to test SAST rules.
+  '''section1b-appsec-siem/wazuh/samples/''',
+  '''section1b-appsec-siem/semgrep/''',
+]
