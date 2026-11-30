@@ -1,0 +1,6 @@
+﻿=== patients-api -> internet (must fail) ===
+urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>
+=== ai-guardrail-proxy -> provider (must work) ===
+b'{"status":"ok"}'
+=== host -> gateway :9080 (must be refused) ===
+connection refused: gateway only reachable through the WAF

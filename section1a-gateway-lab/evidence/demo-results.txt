@@ -1,0 +1,35 @@
+﻿[PASS] gateway     Public health route needs no token                             got 200 (expected 200) 
+[PASS] gateway     No token on a protected route                                  got 401 (expected 401) 
+[PASS] gateway     Forged unsigned token (alg=none)                               got 401 (expected 401) 
+[PASS] patients    Clinician lists patients                                       got 200 (expected 200) 
+[PASS] patients    National IDs are masked in responses                           got 200 (expected 200) 
+[PASS] patients    Claims officer cannot read patient records                     got 403 (expected 403) 
+[PASS] patients    Lookup by national ID uses POST body, not URL                  got 200 (expected 200) 
+[PASS] patients    Unknown field rejected (mass assignment)                       got 422 (expected 422) 
+[PASS] waf         SQL injection in query string                                  got 403 (expected 403) 
+[PASS] waf         Cross-site scripting in JSON body                              got 403 (expected 403) 
+[PASS] waf         Path traversal in a parameter                                  got 403 (expected 403) 
+[PASS] waf         Custom virtual patch: debug flag blocked                       got 403 (expected 403) 
+[PASS] waf         Known scanner user agent                                       got 403 (expected 403) 
+[PASS] claims      Clinician submits a claim                                      got 201 (expected 201) 
+[PASS] claims      Other clinician cannot read it (IDOR -> 404)                   got 404 (expected 404) 
+[PASS] claims      Claims officer can read it                                     got 200 (expected 200) 
+[PASS] claims      Client cannot set status=approved (mass assignment)            got 422 (expected 422) 
+[PASS] claims      Claims officer submits a claim                                 got 201 (expected 201) 
+[PASS] claims      Officer cannot approve own claim (segregation)                 got 403 (expected 403) 
+[PASS] claims      A different officer approves it                                got 200 (expected 200) 
+[PASS] claims      A decided claim cannot be decided again                        got 409 (expected 409) 
+[PASS] ai          Benign business prompt is answered                             got 200 (expected 200) 
+[PASS] ai          User without ai-user role is refused                           got 403 (expected 403) 
+[PASS] ai          Unapproved model is refused                                    got 403 (expected 403) 
+[PASS] ai          Prompt injection blocked before leaving network                got 400 (expected 400) prompt_injection_detected
+[PASS] ai          PHI blocked before leaving network                             got 422 (expected 422) phi_detected
+[PASS] ai          Database connection string blocked                             got 422 (expected 422) secret_detected
+[PASS] ai          Bare email redacted, request still served                      got 200 (expected 200) input=redacted
+[PASS] ai          PII in model response is stripped                              got 200 (expected 200) output=redact
+[PASS] ai          System prompt leak caught by canary                            got 502 (expected 502) unsafe_output
+[PASS] ai          Exfiltration image link removed from response                  got 200 (expected 200) 
+[PASS] gateway     Rate limit: 40 rapid calls -> 10 rejected                      got 429 (expected 429) X-RateLimit-Limit=30
+
+32/32 checks passed
+{"passed": 32, "total": 32}
