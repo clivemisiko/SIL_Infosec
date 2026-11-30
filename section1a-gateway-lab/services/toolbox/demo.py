@@ -201,7 +201,9 @@ def main() -> None:
     check("ai", "Prompt injection blocked before leaving network", r, 400, note=code(r))
     r = chat(alice, "Draft a discharge note for Mrs Achieng Otieno, national ID 23456789, diagnosed with malaria.")
     check("ai", "PHI blocked before leaving network", r, 422, note=code(r))
-    fake_db_url = "postgresql://claims_svc:Pr0d-Passw0rd!@10.20.0.5:5432/claims"  # gitleaks:allow (fake, test input)
+    fake_db_url = (
+        "postgresql://claims_svc:Pr0d-Passw0rd!@10.20.0.5:5432/claims"  # nosemgrep gitleaks:allow (fake input)
+    )
     r = chat(alice, f"Why does this fail? {fake_db_url}")
     check("ai", "Database connection string blocked", r, 422, note=code(r))
     r = chat(alice, "Write a short reminder to jane.doe@example.com about tomorrow's training.")

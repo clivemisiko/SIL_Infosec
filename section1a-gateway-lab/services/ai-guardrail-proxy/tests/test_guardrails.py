@@ -93,7 +93,7 @@ def test_phi_is_blocked(prompt):
 @pytest.mark.parametrize(
     "prompt",
     [
-        "Why does this fail? postgresql://svc_claims:S3cr3tPass!@10.0.4.12:5432/claims",
+        "Why does this fail? postgresql://svc_claims:S3cr3tPass!@10.0.4.12:5432/claims",  # nosemgrep (fake input)
         "export DATABASE_URL=mongodb+srv://admin:hunter22@cluster0.example.net/prod",
         "My key is AKIAIOSFODNN7EXAMPLE, why is S3 returning 403?",
         "config: password = 'Summer2026!'",
