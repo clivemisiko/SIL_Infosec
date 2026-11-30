@@ -1,0 +1,173 @@
+# Section 1A lab: WAF -> API gateway -> services, with an IdP, a database and an
+# AI egress proxy. Start with:  docker compose up -d --build
+#
+# Networks are the security boundary:
+#   edge     - the only network with a published port (the WAF on 8080)
+#   backend  - internal: no internet access in or out
+#   egress   - the only route out, used by the AI guardrail proxy alone
+name: sil-lab
+
+x-service-auth: &service-auth
+  OIDC_ISSUER: http://keycloak:8080/realms/sil
+  OIDC_AUDIENCE: sil-api
+
+services:
+  # -------------------------------------------------------------- edge: WAF
+  waf:
+    image: owasp/modsecurity-crs:4.25.2-nginx-lts
+    environment:
+      BACKEND: http://apisix:9080
+      PORT: "8080"
+      SERVER_TOKENS: "off"
+      MODSEC_RULE_ENGINE: ${WAF_MODE:-On}   # On = block. DetectionOnly while tuning, or when DAST scans the app behind it
+      BLOCKING_PARANOIA: "1"
+      DETECTION_PARANOIA: "2"           # log PL2 matches without blocking, to plan tuning
+      ANOMALY_INBOUND: "5"
+      ANOMALY_OUTBOUND: "4"
+      ALLOWED_METHODS: "GET HEAD POST OPTIONS"
+      MODSEC_AUDIT_ENGINE: RelevantOnly
+      MODSEC_AUDIT_LOG_FORMAT: JSON     # audit events go to stdout as JSON (docker logs / SIEM)
+      PROXY_TIMEOUT: 60s
+    volumes:
+      - ./waf/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [edge]
+    depends_on: [apisix]
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- API gateway
+  apisix:
+    image: apache/apisix:3.21.0-debian
+    environment:
+      APISIX_STAND_ALONE: "true"
+    volumes:
+      - ./gateway/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+      - ./gateway/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    networks: [edge, backend]     # no published port: reachable only through the WAF
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- identity provider
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.7.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_HEALTH_ENABLED: "true"
+      LAB_USER_PASSWORD: ${LAB_USER_PASSWORD}
+    volumes:
+      - ./keycloak/realm-sil.json:/opt/keycloak/data/import/realm-sil.json:ro
+    ports:
+      - "127.0.0.1:8081:8080"     # admin console for the lab only, bound to localhost
+    networks: [backend, idp-admin]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- data
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      POSTGRES_DB: postgres
+      PATIENTS_DB_PASSWORD: ${PATIENTS_DB_PASSWORD}
+      CLAIMS_DB_PASSWORD: ${CLAIMS_DB_PASSWORD}
+    volumes:
+      - ./postgres/01-create-service-databases.sh:/docker-entrypoint-initdb.d/01-create-service-databases.sh:ro
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- sample API 1
+  patients-api:
+    build: { context: ./services, args: { SERVICE: patients-api } }
+    environment:
+      <<: *service-auth
+      DATABASE_URL: postgresql://patients_svc:${PATIENTS_DB_PASSWORD}@postgres:5432/patients
+      FIELD_ENCRYPTION_SECRET: ${FIELD_ENCRYPTION_SECRET}
+    networks: [backend]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- sample API 2
+  claims-api:
+    build: { context: ./services, args: { SERVICE: claims-api } }
+    environment:
+      <<: *service-auth
+      DATABASE_URL: postgresql://claims_svc:${CLAIMS_DB_PASSWORD}@postgres:5432/claims
+    networks: [backend]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- AI egress gateway
+  ai-guardrail-proxy:
+    build: { context: ./services, args: { SERVICE: ai-guardrail-proxy } }
+    environment:
+      <<: *service-auth
+      LLM_UPSTREAM_URL: ${LLM_UPSTREAM_URL:-http://mock-llm:8000/v1/chat/completions}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      APPROVED_MODELS: ${APPROVED_MODELS:-sil-enterprise-llm}
+      BLOCK_PHI: "true"
+      AUDIT_LOG_FILE: /var/log/sil/ai-guardrail.jsonl
+    volumes:
+      - ai-audit-logs:/var/log/sil     # shipped to the SIEM in Section 1B
+    networks: [backend, egress]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      keycloak: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Stand-in for the Enterprise LLM provider (OpenAI-compatible API).
+  mock-llm:
+    build: { context: ./services, args: { SERVICE: mock-llm } }
+    networks: [egress]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- demo client
+  toolbox:
+    build: { context: ./services/toolbox }
+    environment:
+      LAB_USER_PASSWORD: ${LAB_USER_PASSWORD}
+      EDGE_URL: http://waf:8080
+    networks: [edge, backend]
+    profiles: [tools]               # not started by "up"; used with "docker compose run"
+
+networks:
+  edge: {}
+  backend:
+    internal: true
+  egress: {}
+  idp-admin: {}
+
+volumes:
+  pgdata: {}
+  ai-audit-logs: {}

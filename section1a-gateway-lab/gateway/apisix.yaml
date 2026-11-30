@@ -1,0 +1,166 @@
+# Apache APISIX standalone (file-driven) configuration.
+# Loaded from /usr/local/apisix/conf/apisix.yaml and hot-reloaded when it
+# changes. The file MUST end with the "#END" marker.
+#
+# Traffic reaching this gateway has already passed the WAF. The gateway is not
+# published on any host port, so there is no way around the WAF.
+
+# ---------------------------------------------------------------- applied to every route
+global_rules:
+  - id: edge-defaults
+    plugins:
+      # Trust X-Forwarded-For only from the Docker networks (i.e. the WAF), so
+      # clients cannot spoof their address to dodge rate limits.
+      real-ip:
+        source: http_x_forwarded_for
+        trusted_addresses: ["172.16.0.0/12", "192.168.0.0/16", "10.0.0.0/8"]
+      # One id per request, returned to the client and passed to services,
+      # so WAF, gateway and service logs can be joined in the SIEM.
+      request-id:
+        header_name: X-Request-Id
+        include_in_response: true
+        algorithm: uuid
+      response-rewrite:
+        headers:
+          set:
+            X-Content-Type-Options: nosniff
+            X-Frame-Options: DENY
+            Referrer-Policy: no-referrer
+            Cache-Control: no-store
+            Strict-Transport-Security: "max-age=31536000; includeSubDomains"
+          remove:
+            - Server
+            - X-Powered-By
+
+# ---------------------------------------------------------------- reusable plugin sets
+plugin_configs:
+  # Token validation done locally with the IdP's published keys (JWKS):
+  # no call to Keycloak per request.
+  - id: oidc-rest-api
+    plugins:
+      openid-connect:
+        discovery: http://keycloak:8080/realms/sil/.well-known/openid-configuration
+        # bearer_only + use_jwks = local signature check against the IdP's
+        # published keys. No client secret or session is needed in this mode.
+        client_id: sil-api
+        bearer_only: true
+        use_jwks: true
+        realm: sil
+        set_userinfo_header: false
+        set_id_token_header: false
+        set_access_token_header: false
+        claim_validator:
+          issuer:
+            valid_issuers: ["http://keycloak:8080/realms/sil"]
+          audience:
+            match_with_client_id: true   # token must be issued for "sil-api"
+      # 30 requests per minute per token. Keyed on the bearer token so one
+      # user (or one stolen token) cannot exhaust everyone's capacity.
+      limit-count:
+        count: 30
+        time_window: 60
+        key_type: var
+        key: http_authorization
+        rejected_code: 429
+        rejected_msg: "Too many requests, slow down."
+        policy: local
+        show_limit_quota_header: true
+      client-control:
+        max_body_size: 1048576 # 1 MiB
+
+  - id: oidc-ai-gateway
+    plugins:
+      openid-connect:
+        discovery: http://keycloak:8080/realms/sil/.well-known/openid-configuration
+        client_id: sil-api
+        bearer_only: true
+        use_jwks: true
+        realm: sil
+        set_userinfo_header: false
+        set_id_token_header: false
+        set_access_token_header: false
+        claim_validator:
+          issuer:
+            valid_issuers: ["http://keycloak:8080/realms/sil"]
+          audience:
+            match_with_client_id: true   # token must be issued for "sil-api"
+      # LLM calls are expensive and are the main data-exfiltration channel:
+      # a much lower per-user ceiling than the REST APIs.
+      limit-count:
+        count: 10
+        time_window: 60
+        key_type: var
+        key: http_authorization
+        rejected_code: 429
+        rejected_msg: "AI request quota exceeded for this minute."
+        policy: local
+        show_limit_quota_header: true
+      client-control:
+        max_body_size: 262144 # 256 KiB
+
+# ---------------------------------------------------------------- upstreams
+upstreams:
+  - id: patients-api
+    type: roundrobin
+    nodes:
+      "patients-api:8000": 1
+    timeout: { connect: 3, send: 10, read: 10 }
+  - id: claims-api
+    type: roundrobin
+    nodes:
+      "claims-api:8000": 1
+    timeout: { connect: 3, send: 10, read: 10 }
+  - id: ai-guardrail-proxy
+    type: roundrobin
+    nodes:
+      "ai-guardrail-proxy:8000": 1
+    timeout: { connect: 3, send: 30, read: 60 }
+
+# ---------------------------------------------------------------- routes
+routes:
+  # Unauthenticated health checks (exact paths, higher priority than prefixes).
+  - id: patients-health
+    uri: /api/patients/health
+    methods: [GET]
+    priority: 10
+    upstream_id: patients-api
+    plugins:
+      proxy-rewrite: { uri: /health }
+  - id: claims-health
+    uri: /api/claims/health
+    methods: [GET]
+    priority: 10
+    upstream_id: claims-api
+    plugins:
+      proxy-rewrite: { uri: /health }
+
+  # Sample API 1
+  - id: patients-api
+    uris: [/api/patients, /api/patients/*]
+    methods: [GET, POST]
+    upstream_id: patients-api
+    plugin_config_id: oidc-rest-api
+    plugins:
+      proxy-rewrite:
+        regex_uri: ["^/api/(.*)", "/$1"]
+
+  # Sample API 2
+  - id: claims-api
+    uris: [/api/claims, /api/claims/*]
+    methods: [GET, POST]
+    upstream_id: claims-api
+    plugin_config_id: oidc-rest-api
+    plugins:
+      proxy-rewrite:
+        regex_uri: ["^/api/(.*)", "/$1"]
+
+  # Outbound Enterprise AI: the only route to an LLM.
+  - id: ai-gateway
+    uris: [/ai/v1/chat/completions, /ai/v1/models]
+    methods: [GET, POST]
+    upstream_id: ai-guardrail-proxy
+    plugin_config_id: oidc-ai-gateway
+    plugins:
+      proxy-rewrite:
+        regex_uri: ["^/ai/(.*)", "/$1"]
+#END

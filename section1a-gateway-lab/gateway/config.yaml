@@ -1,0 +1,11 @@
+# APISIX node configuration (standalone, file-driven: no etcd, no Admin API).
+# Routes, plugins and upstreams live in apisix.yaml.
+apisix:
+  node_listen: 9080
+  enable_ipv6: false
+  enable_server_tokens: false     # no "APISIX/3.x" in the Server header
+
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
